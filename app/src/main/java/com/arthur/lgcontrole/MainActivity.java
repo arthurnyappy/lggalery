@@ -2,50 +2,50 @@ package com.arthur.lgcontrole;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.hardware.ConsumerIrManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements Sender {
 
-    private static final int BG = 0xFF0E0F12;
-    private static final int KEY = 0xFF22252B;
-    private static final int KEY_DARK = 0xFF191B20;
-    private static final int TEXT = 0xFFEDEEF0;
-    private static final int MUTED = 0xFF8A8F98;
-    private static final int POWER_RED = 0xFFD7263D;
-
-    private static final long REPEAT_DELAY_MS = 380;
-    private static final long REPEAT_INTERVAL_MS = 130;
+    private static final String HINT = "Aponte o topo do celular para a TV";
 
     private ConsumerIrManager ir;
     private boolean hasIr;
     private HandlerThread irThread;
     private Handler irHandler;
     private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private ScrollView scroll;
     private TextView status;
+    private LedView led;
+    private int builtW = -1, builtH = -1;
+    private String lastName;
+    private int count;
+
+    private final Runnable resetStatus = new Runnable() {
+        @Override public void run() { showHint(); }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window w = getWindow();
-        w.getDecorView().setBackgroundColor(BG);
-        w.setStatusBarColor(BG);
-        w.setNavigationBarColor(BG);
+        w.getDecorView().setBackgroundColor(Theme.BG);
+        w.setStatusBarColor(Theme.BG);
+        w.setNavigationBarColor(Theme.BG);
 
         ir = (ConsumerIrManager) getSystemService(Context.CONSUMER_IR_SERVICE);
         hasIr = ir != null && ir.hasIrEmitter();
@@ -54,7 +54,36 @@ public class MainActivity extends Activity {
         irThread.start();
         irHandler = new Handler(irThread.getLooper());
 
-        setContentView(buildUi());
+        final FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Theme.BG);
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
+                v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(),
+                        in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+                return in;
+            }
+        });
+
+        scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                                                 int ol, int ot, int or, int ob) {
+                final int w = r - l, h = b - t;
+                if (w > 0 && h > 0 && (w != builtW || h != builtH)) {
+                    builtW = w;
+                    builtH = h;
+                    v.post(new Runnable() {
+                        @Override public void run() { build(w, h); }
+                    });
+                }
+            }
+        });
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
     }
 
     @Override
@@ -66,269 +95,231 @@ public class MainActivity extends Activity {
 
     // ---------- Envio IR ----------
 
-    private void send(final long code) {
+    @Override
+    public void send(final long code, String name, boolean repeat) {
         if (!hasIr) {
-            flashStatus("Sem emissor IR neste aparelho", true);
+            status.setText("Sem emissor infravermelho neste aparelho");
+            status.setTextColor(0xFFFF6B6B);
             return;
         }
+        led.blink();
+        count = (repeat && name.equals(lastName)) ? count + 1 : 1;
+        lastName = name;
+        status.setText(count > 1 ? name + "  ×" + count : name);
+        status.setTextColor(Theme.ACCENT);
+        ui.removeCallbacks(resetStatus);
+        ui.postDelayed(resetStatus, 2500);
+
         irHandler.post(new Runnable() {
             @Override public void run() {
                 try {
                     ir.transmit(IrCodes.CARRIER_HZ, IrCodes.nec(code));
                 } catch (Exception e) {
                     ui.post(new Runnable() {
-                        @Override public void run() { flashStatus("Falha ao enviar IR", true); }
+                        @Override public void run() {
+                            status.setText("Falha ao enviar o sinal IR");
+                            status.setTextColor(0xFFFF6B6B);
+                        }
                     });
                 }
             }
         });
     }
 
-    private void flashStatus(String msg, boolean error) {
-        status.setText(msg);
-        status.setTextColor(error ? 0xFFFF6B6B : MUTED);
+    private void showHint() {
+        if (status == null) return;
+        if (hasIr) {
+            status.setText(HINT);
+            status.setTextColor(Theme.MUTED);
+        } else {
+            status.setText("Este aparelho não tem emissor infravermelho");
+            status.setTextColor(0xFFFF6B6B);
+        }
     }
 
-    // ---------- Interface ----------
+    // ---------- Layout que se ajusta à tela ----------
 
-    private View buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setFillViewport(true);
+    /**
+     * Calcula o tamanho de cada botão a partir da área visível, para o controle inteiro
+     * caber na tela sem rolar (RedMagic 11 Pro, Poco X6 e afins). Em telas muito baixas
+     * os botões param num tamanho mínimo e a tela passa a rolar.
+     */
+    private void build(int vw, int vh) {
+        float d = getResources().getDisplayMetrics().density;
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(28), dp(20), dp(28));
-        scroll.addView(root);
-        // Android 15+ desenha atrás das barras do sistema: compensa com as margens reais
-        final LinearLayout rootRef = root;
-        scroll.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
-                rootRef.setPadding(dp(20), dp(20) + in.getSystemWindowInsetTop(),
-                        dp(20), dp(24) + in.getSystemWindowInsetBottom());
-                return in;
-            }
-        });
+        int padX = Math.round(16 * d);
+        int padTop = Math.round(6 * d), padBottom = Math.round(10 * d);
+        float cw = Math.min(vw - 2f * padX, 460 * d);
+        int g = Math.round(clamp(vh * 0.009f, 6 * d, 10 * d));    // espaço entre botões
+        int sg = Math.round(clamp(vh * 0.017f, 9 * d, 18 * d));   // espaço entre grupos
+        int header = Math.round(56 * d);
 
-        // Cabeçalho
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
+        final float NUM = 0.82f, COLOR = 0.42f, BOTTOM = 0.82f, DPAD = 3.3f;
+        float coef = 1f + 3f + 4 * NUM + COLOR + BOTTOM;
+        float fixed = padTop + padBottom + header + 6 * sg + 2 * g + 3 * g;
+
+        float u0 = (vh - fixed) / (coef + DPAD);
+        float dpad = Math.min(cw * 0.80f, DPAD * u0);
+        float u = clamp((vh - fixed - dpad) / coef, 44 * d, 84 * d);
+        if (u <= 44 * d + 0.5f) dpad = Math.min(cw * 0.80f, DPAD * u);
+        dpad = Math.max(dpad, 150 * d);
+
+        int U = Math.round(u);
+        int D = Math.round(dpad);
+        int N = Math.round(u * NUM);
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setGravity(Gravity.CENTER);
+        wrap.setPadding(padX, padTop, padX, padBottom);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        wrap.addView(col, new LinearLayout.LayoutParams(Math.round(cw),
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Cabeçalho: título, status e LED
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("Controle LG");
-        title.setTextColor(TEXT);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title);
+        title.setTextColor(Theme.TEXT);
+        title.setTypeface(Theme.BOLD);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 22);
+        texts.addView(title);
         status = new TextView(this);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        if (hasIr) flashStatus("Aponte o topo do celular para a TV", false);
-        else flashStatus("Este aparelho não tem emissor infravermelho", true);
-        header.addView(status);
-        root.addView(header);
+        status.setSingleLine(true);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        status.setTypeface(Theme.MEDIUM);
+        texts.addView(status);
+        head.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        led = new LedView(this);
+        led.setDisabled(!hasIr);
+        head.addView(led, new LinearLayout.LayoutParams(Math.round(36 * d), Math.round(36 * d)));
+        col.addView(head, lp(header, 0));
+        showHint();
 
-        // Linha 1: energia, entrada, mudo
-        root.addView(row(
-            key("⏻", IrCodes.POWER, false, POWER_RED, 24, "Ligar/desligar"),
-            key("Entrada", IrCodes.INPUT, false, KEY, 15, "Entrada"),
-            key("Mudo", IrCodes.MUTE, false, KEY, 15, "Mudo")
-        ), lp(dp(64), dp(20)));
+        // Energia, entrada, mudo
+        col.addView(row(g,
+                key(IrCodes.POWER, "Ligar/desligar", "", KeyButton.POWER, false, Theme.POWER, 0.3f),
+                key(IrCodes.INPUT, "Entrada", "Entrada", KeyButton.INPUT, false, Theme.KEY, 0.3f),
+                key(IrCodes.MUTE, "Mudo", "Mudo", KeyButton.MUTE, false, Theme.KEY, 0.3f)
+        ), lp(U, sg));
 
-        // Linha 2: volume | centro | canal
-        LinearLayout vc = new LinearLayout(this);
-        vc.setOrientation(LinearLayout.HORIZONTAL);
-        vc.addView(column(
-            key("+", IrCodes.VOL_UP, true, KEY, 28, "Aumentar volume"),
-            label("VOL"),
-            key("−", IrCodes.VOL_DN, true, KEY, 28, "Diminuir volume")
-        ), weight());
-        vc.addView(column(
-            key("Menu", IrCodes.MENU, false, KEY_DARK, 14, "Menu"),
-            key("Q.Menu", IrCodes.QMENU, false, KEY_DARK, 14, "Menu rápido"),
-            key("Info", IrCodes.INFO, false, KEY_DARK, 14, "Informações")
-        ), weight());
-        vc.addView(column(
-            key("∧", IrCodes.CH_UP, true, KEY, 24, "Próximo canal"),
-            label("CH"),
-            key("∨", IrCodes.CH_DN, true, KEY, 24, "Canal anterior")
-        ), weight());
-        root.addView(vc, lp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(14)));
+        // Volume | menus | canal
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.HORIZONTAL);
+        block.addView(column(U, g,
+                key(IrCodes.VOL_UP, "Volume +", "", KeyButton.PLUS, true, Theme.KEY, 0.3f),
+                KeyButton.label(this, "VOL", 0.26f),
+                key(IrCodes.VOL_DN, "Volume −", "", KeyButton.MINUS, true, Theme.KEY, 0.3f)
+        ), colLp(0, g));
+        block.addView(column(U, g,
+                key(IrCodes.MENU, "Menu", "Menu", KeyButton.NONE, false, Theme.KEY_DARK, 0.27f),
+                key(IrCodes.QMENU, "Q.Menu", "Q.Menu", KeyButton.NONE, false, Theme.KEY_DARK, 0.27f),
+                key(IrCodes.INFO, "Info", "Info", KeyButton.NONE, false, Theme.KEY_DARK, 0.27f)
+        ), colLp(g, g));
+        block.addView(column(U, g,
+                key(IrCodes.CH_UP, "Canal +", "", KeyButton.CHEV_UP, true, Theme.KEY, 0.3f),
+                KeyButton.label(this, "CH", 0.26f),
+                key(IrCodes.CH_DN, "Canal −", "", KeyButton.CHEV_DOWN, true, Theme.KEY, 0.3f)
+        ), colLp(g, 0));
+        col.addView(block, lp(LinearLayout.LayoutParams.WRAP_CONTENT, sg));
 
         // Direcional
-        root.addView(dpad(), lp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(18)));
+        DpadView dp = new DpadView(this, this);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(D, D);
+        dlp.gravity = Gravity.CENTER_HORIZONTAL;
+        dlp.topMargin = sg;
+        col.addView(dp, dlp);
 
-        // Teclado numérico
+        // Números
         for (int r = 0; r < 3; r++) {
             int a = r * 3 + 1;
-            root.addView(row(
-                key(String.valueOf(a), IrCodes.DIGITS[a], false, KEY, 22, "Número " + a),
-                key(String.valueOf(a + 1), IrCodes.DIGITS[a + 1], false, KEY, 22, "Número " + (a + 1)),
-                key(String.valueOf(a + 2), IrCodes.DIGITS[a + 2], false, KEY, 22, "Número " + (a + 2))
-            ), lp(dp(56), r == 0 ? dp(18) : dp(8)));
+            col.addView(row(g, digit(a), digit(a + 1), digit(a + 2)), lp(N, r == 0 ? sg : g));
         }
-        root.addView(row(
-            key("Sleep", IrCodes.SLEEP, false, KEY_DARK, 14, "Timer para desligar"),
-            key("0", IrCodes.DIGITS[0], false, KEY, 22, "Número 0"),
-            key("Q.View", IrCodes.QVIEW, false, KEY_DARK, 14, "Voltar ao canal anterior")
-        ), lp(dp(56), dp(8)));
+        col.addView(row(g,
+                key(IrCodes.SLEEP, "Sleep", "Sleep", KeyButton.NONE, false, Theme.KEY_DARK, 0.30f),
+                digit(0),
+                key(IrCodes.QVIEW, "Canal anterior", "Q.View", KeyButton.NONE, false, Theme.KEY_DARK, 0.30f)
+        ), lp(N, g));
 
         // Teclas coloridas
-        root.addView(row(
-            key("", IrCodes.RED, false, 0xFFC62828, 14, "Vermelho"),
-            key("", IrCodes.GREEN, false, 0xFF2E7D32, 14, "Verde"),
-            key("", IrCodes.YELLOW, false, 0xFFF9A825, 14, "Amarelo"),
-            key("", IrCodes.BLUE, false, 0xFF1565C0, 14, "Azul")
-        ), lp(dp(34), dp(18)));
+        col.addView(row(g,
+                key(IrCodes.RED, "Vermelho", "", KeyButton.NONE, false, 0xFFC62828, 0.3f),
+                key(IrCodes.GREEN, "Verde", "", KeyButton.NONE, false, 0xFF2E7D32, 0.3f),
+                key(IrCodes.YELLOW, "Amarelo", "", KeyButton.NONE, false, 0xFFF2A916, 0.3f),
+                key(IrCodes.BLUE, "Azul", "", KeyButton.NONE, false, 0xFF1565C0, 0.3f)
+        ), lp(Math.round(u * COLOR), sg));
 
-        root.addView(row(
-            key("Formato", IrCodes.RATIO, false, KEY_DARK, 14, "Formato da tela"),
-            key("Voltar", IrCodes.BACK, false, KEY_DARK, 14, "Voltar"),
-            key("Sair", IrCodes.EXIT, false, KEY_DARK, 14, "Sair")
-        ), lp(dp(50), dp(8)));
+        // Formato, voltar, sair
+        col.addView(row(g,
+                key(IrCodes.RATIO, "Formato da tela", "Formato", KeyButton.NONE, false, Theme.KEY_DARK, 0.30f),
+                key(IrCodes.BACK, "Voltar", "Voltar", KeyButton.BACK, false, Theme.KEY_DARK, 0.30f),
+                key(IrCodes.EXIT, "Sair", "Sair", KeyButton.NONE, false, Theme.KEY_DARK, 0.30f)
+        ), lp(Math.round(u * BOTTOM), g));
 
-        return scroll;
-    }
-
-    private View dpad() {
-        LinearLayout g = new LinearLayout(this);
-        g.setOrientation(LinearLayout.VERTICAL);
-        int h = dp(64);
-        g.addView(row(
-            spacer(),
-            key("▲", IrCodes.UP, true, KEY, 20, "Cima"),
-            spacer()
-        ), lp(h, 0));
-        TextView ok = key("OK", IrCodes.OK, false, 0xFF353A43, 18, "OK");
-        ok.setTypeface(Typeface.DEFAULT_BOLD);
-        g.addView(row(
-            key("◀", IrCodes.LEFT, true, KEY, 20, "Esquerda"),
-            ok,
-            key("▶", IrCodes.RIGHT, true, KEY, 20, "Direita")
-        ), lp(h, dp(8)));
-        g.addView(row(
-            spacer(),
-            key("▼", IrCodes.DOWN, true, KEY, 20, "Baixo"),
-            spacer()
-        ), lp(h, dp(8)));
-        return g;
+        scroll.removeAllViews();
+        scroll.addView(wrap, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
     // ---------- Helpers ----------
 
-    private TextView key(String text, final long code, final boolean repeat, int color,
-                         float sp, String description) {
-        final TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextColor(TEXT);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setGravity(Gravity.CENTER);
-        t.setContentDescription(description);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(16));
-        t.setBackground(bg);
-        t.setClickable(true);
-
-        final Runnable repeater = new Runnable() {
-            @Override public void run() {
-                send(code);
-                ui.postDelayed(this, REPEAT_INTERVAL_MS);
-            }
-        };
-
-        t.setOnTouchListener(new View.OnTouchListener() {
-            @Override public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        v.setAlpha(0.55f);
-                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                        send(code);
-                        if (repeat) ui.postDelayed(repeater, REPEAT_DELAY_MS);
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        v.performClick();
-                        // fall through
-                    case MotionEvent.ACTION_CANCEL:
-                        v.setAlpha(1f);
-                        ui.removeCallbacks(repeater);
-                        return true;
-                }
-                return false;
-            }
-        });
-        // Acessibilidade (TalkBack): duplo toque envia o comando
-        t.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { /* o toque já enviou no ACTION_DOWN */ }
-        });
-        t.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                if (action == android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) {
-                    send(code);
-                    return true;
-                }
-                return super.performAccessibilityAction(host, action, args);
-            }
-        });
-        return t;
+    private KeyButton key(long code, String name, String label, int icon, boolean repeat,
+                          int color, float textScale) {
+        return new KeyButton(this, this, code, name, label, icon, repeat, color, textScale);
     }
 
-    private TextView label(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextColor(MUTED);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setGravity(Gravity.CENTER);
-        return t;
+    private KeyButton digit(int n) {
+        return key(IrCodes.DIGITS[n], "Número " + n, String.valueOf(n), KeyButton.NONE,
+                false, Theme.KEY, 0.42f);
     }
 
-    private View spacer() {
-        return new View(this);
-    }
-
-    private LinearLayout row(View... views) {
+    private LinearLayout row(int gap, View... views) {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < views.length; i++) {
             LinearLayout.LayoutParams p =
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-            if (i > 0) p.leftMargin = dp(8);
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+            if (i > 0) p.leftMargin = gap;
             r.addView(views[i], p);
         }
         return r;
     }
 
-    /** Coluna de 3 itens: botão, rótulo/botão, botão. */
-    private LinearLayout column(View top, View middle, View bottom) {
+    private LinearLayout column(int cell, int gap, View... views) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.addView(top, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60)));
-        LinearLayout.LayoutParams mid =
-            new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60));
-        mid.topMargin = dp(8);
-        c.addView(middle, mid);
-        LinearLayout.LayoutParams bot =
-            new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60));
-        bot.topMargin = dp(8);
-        c.addView(bottom, bot);
+        for (int i = 0; i < views.length; i++) {
+            LinearLayout.LayoutParams p =
+                    new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, cell);
+            if (i > 0) p.topMargin = gap;
+            c.addView(views[i], p);
+        }
         return c;
     }
 
-    private LinearLayout.LayoutParams weight() {
+    private LinearLayout.LayoutParams colLp(int left, int right) {
         LinearLayout.LayoutParams p =
-            new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        p.leftMargin = dp(4);
-        p.rightMargin = dp(4);
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p.leftMargin = left / 2;
+        p.rightMargin = right / 2;
         return p;
     }
 
-    private LinearLayout.LayoutParams lp(int height, int topMargin) {
+    private LinearLayout.LayoutParams lp(int height, int top) {
         LinearLayout.LayoutParams p =
-            new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height);
-        p.topMargin = topMargin;
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height);
+        p.topMargin = top;
         return p;
     }
 
-    private int dp(float v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+    private static float clamp(float v, float lo, float hi) {
+        return Math.max(lo, Math.min(hi, v));
     }
 }
