@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- fundo -->
+    <path android:fillColor="#FF16181D"
+        android:pathData="M54,4 A50,50 0 1,1 53.99,4 Z" />
+    <!-- corpo do controle -->
+    <path android:fillColor="#FF2C3038"
+        android:pathData="M42,26 h24 a8,8 0 0 1 8,8 v46 a8,8 0 0 1 -8,8 h-24 a8,8 0 0 1 -8,-8 v-46 a8,8 0 0 1 8,-8 z" />
+    <!-- botão power -->
+    <path android:fillColor="#FFD7263D"
+        android:pathData="M54,32 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <!-- direcional -->
+    <path android:fillColor="#FFEDEEF0"
+        android:pathData="M54,52 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+    <path android:fillColor="#FF2C3038"
+        android:pathData="M54,52 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+    <!-- teclas -->
+    <path android:fillColor="#FF8A8F98"
+        android:pathData="M43,66 h6 v5 h-6 z M51,66 h6 v5 h-6 z M59,66 h6 v5 h-6 z M43,74 h6 v5 h-6 z M51,74 h6 v5 h-6 z M59,74 h6 v5 h-6 z" />
+    <!-- ondas IR -->
+    <path android:strokeColor="#FFD7263D" android:strokeWidth="2.5" android:fillColor="#00000000"
+        android:strokeLineCap="round"
+        android:pathData="M46,19 Q54,13 62,19 M42,14 Q54,5 66,14" />
+</vector>
